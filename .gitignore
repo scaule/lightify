@@ -1,0 +1,15 @@
+# Python bytecode
+__pycache__/
+*.py[cod]
+
+# pytest cache
+.pytest_cache/
+
+# Virtual environment (Poetry)
+.venv/
+
+# Environment variables
+.env
+
+# Editor configuration (VS Code)
+.vscode/

@@ -1,3 +1,4 @@
+from __future__ import annotations
 import httpx
 from app.config import settings
 
@@ -50,3 +51,9 @@ class GitHubClient:
 
     async def close(self) -> None:
         await self.client.aclose()
+
+    async def __aenter__(self) -> "GitHubClient":
+        return self
+
+    async def __aexit__(self, exc_type: object, exc_val: object, exc_tb: object) -> None:
+        await self.close()
