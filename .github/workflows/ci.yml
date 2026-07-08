@@ -27,5 +27,7 @@ jobs:
           poetry install --no-interaction
           
       - name: Run tests
+        env:
+          MERGIFY_TOKEN: ${{ secrets.MERGIFY_TOKEN }}
         run: |
           poetry run pytest
