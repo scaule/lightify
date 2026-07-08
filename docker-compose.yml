@@ -1,0 +1,65 @@
+version: '3.8'
+
+services:
+  db:
+    image: postgres:15
+    environment:
+      POSTGRES_USER: lightify_user
+      POSTGRES_PASSWORD: lightify_password
+      POSTGRES_DB: lightify_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lightify_user -d lightify_db"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7
+    ports:
+      - "6379:6379"
+
+  api:
+    build: .
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    volumes:
+      - .:/app
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://lightify_user:lightify_password@db:5432/lightify_db
+      - REDIS_URL=redis://redis:6379/0
+      - GITHUB_WEBHOOK_SECRET=my_super_secret
+      - GITHUB_APP_ID=12345
+      - GITHUB_PRIVATE_KEY=your_private_key_here
+      - GITHUB_INSTALLATION_ID=67890
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  worker:
+    build: .
+    command: arq app.worker.WorkerSettings
+    volumes:
+      - .:/app
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://lightify_user:lightify_password@db:5432/lightify_db
+      - REDIS_URL=redis://redis:6379/0
+      - GITHUB_APP_ID=12345
+      - GITHUB_PRIVATE_KEY=your_private_key_here
+      - GITHUB_INSTALLATION_ID=67890
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+      api:
+        condition: service_started
+
+volumes:
+  postgres_data:
