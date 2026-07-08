@@ -1,0 +1,8 @@
+fastapi==0.139.0
+uvicorn[standard]==0.50.2
+sqlalchemy==2.0.51
+asyncpg==0.31.0
+arq==0.28.0
+httpx==0.28.1
+pydantic-settings==2.14.2
+pyyaml==6.0.3

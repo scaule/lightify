@@ -1,0 +1,13 @@
+queue_rules:
+  - name: default
+    conditions:
+      - check-success=test-python
+
+pull_request_rules:
+  - name: automatic merge on approval and automerge label
+    conditions:
+      - label=automerge
+      - "#approved-reviews-by>=1"
+    actions:
+      queue:
+        name: default
