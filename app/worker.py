@@ -1,5 +1,6 @@
 from typing import Any
 import asyncio
+import logging
 from arq.connections import RedisSettings
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -8,6 +9,8 @@ from app.config import settings
 from app.database import AsyncSessionLocal
 from app.models import MergeQueue
 from app.github_client import GitHubClient
+
+logger = logging.getLogger("lightify.worker")
 
 async def handle_webhook_event(ctx: dict[str, Any], payload: dict[str, Any]) -> None:
     """
@@ -20,14 +23,20 @@ async def handle_webhook_event(ctx: dict[str, Any], payload: dict[str, Any]) -> 
     labels = [label["name"] for label in payload["pull_request"]["labels"]]
 
     if "automerge" not in labels:
-        print(f"PR {pr_number} in {repo_name} missing automerge label. Skipping.")
+        logger.info(f"PR {pr_number} in {repo_name} missing automerge label. Skipping.")
         return
 
-    client = GitHubClient()
+    # Connection pooling optimization: use client from ctx if available
+    client = ctx.get("github_client")
+    should_close = False
+    if client is None:
+        client = GitHubClient()
+        should_close = True
+
     try:
         ci_success = await client.check_ci_status(repo_name, head_sha)
         if not ci_success:
-            print(f"PR {pr_number} in {repo_name} failed CI check. Skipping.")
+            logger.warning(f"PR {pr_number} in {repo_name} failed CI check. Skipping.")
             return
 
         # Both conditions met (automerge + CI green), enqueue in PostgreSQL
@@ -44,14 +53,15 @@ async def handle_webhook_event(ctx: dict[str, Any], payload: dict[str, Any]) -> 
                 new_entry = MergeQueue(repo_name=repo_name, pr_number=pr_number, status="queued")
                 session.add(new_entry)
                 await session.commit()
-                print(f"PR {pr_number} in {repo_name} added to merge queue.")
+                logger.info(f"PR {pr_number} in {repo_name} added to merge queue.")
                 
                 # Trigger the queue processing
                 await ctx["redis"].enqueue_job("process_queue")
             else:
-                print(f"PR {pr_number} in {repo_name} is already in the queue.")
+                logger.info(f"PR {pr_number} in {repo_name} is already in the queue.")
     finally:
-        await client.close()
+        if should_close:
+            await client.close()
 
 async def process_queue(ctx: dict[str, Any]) -> None:
     """
@@ -79,7 +89,7 @@ async def process_queue(ctx: dict[str, Any]) -> None:
             pr_to_merge = result.scalars().first()
 
             if not pr_to_merge:
-                print("Queue is empty. Nothing to merge.")
+                logger.info("Queue is empty. Nothing to merge.")
                 return
 
             pr_id = pr_to_merge.id
@@ -87,14 +97,21 @@ async def process_queue(ctx: dict[str, Any]) -> None:
             pr_number = pr_to_merge.pr_number
             pr_to_merge.status = "processing"
 
-    client = GitHubClient()
+    # Connection pooling optimization: use client from ctx if available
+    client = ctx.get("github_client")
+    should_close = False
+    if client is None:
+        client = GitHubClient()
+        should_close = True
+
     success = False
     try:
         success = await client.merge_pr(repo_name, pr_number)
     except Exception as e:
-        print(f"Error merging PR {pr_number} in {repo_name}: {e}")
+        logger.error(f"Error merging PR {pr_number} in {repo_name}: {e}", exc_info=True)
     finally:
-        await client.close()
+        if should_close:
+            await client.close()
 
     async with AsyncSessionLocal() as session:
         async with session.begin():
@@ -104,19 +121,26 @@ async def process_queue(ctx: dict[str, Any]) -> None:
             if pr:
                 pr.status = "merged" if success else "failed"
                 if success:
-                    print(f"Successfully merged PR {pr_number} in {repo_name}.")
+                    logger.info(f"Successfully merged PR {pr_number} in {repo_name}.")
                 else:
-                    print(f"Failed to merge PR {pr_number} in {repo_name}.")
+                    logger.error(f"Failed to merge PR {pr_number} in {repo_name}.")
 
-    if success:
-        await ctx["redis"].enqueue_job("process_queue")
+    # Always trigger process_queue to check for other pending jobs.
+    # This ensures that even if one PR merge fails, the queue flow continues.
+    await ctx["redis"].enqueue_job("process_queue")
 
 async def startup(ctx: dict[str, Any]) -> None:
-    pass
+    # Initialize a shared GitHubClient for connection pooling
+    ctx["github_client"] = GitHubClient()
+    logger.info("Worker startup: Initialized shared GitHubClient.")
 
 async def shutdown(ctx: dict[str, Any]) -> None:
+    if "github_client" in ctx:
+        await ctx["github_client"].close()
+        logger.info("Worker shutdown: Closed shared GitHubClient.")
     from app.database import engine
     await engine.dispose()
+    logger.info("Worker shutdown: Database engine disposed.")
 
 class WorkerSettings:
     """
